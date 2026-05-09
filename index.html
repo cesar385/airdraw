@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Neon Air Draw</title>
+    <!-- MediaPipe Hands & Camera Utils -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            background-color: #0a0a0a;
+            color: #ffffff;
+            overflow: hidden;
+            font-family: 'Inter', system-ui, -apple-system, sans-serif;
+        }
+        #canvas-container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+        }
+        canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+        }
+        #video-preview {
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            width: 240px;
+            height: 180px;
+            border-radius: 12px;
+            border: 2px solid #333;
+            transform: scaleX(-1); /* Mirror view */
+            object-fit: cover;
+            z-index: 10;
+            background: #000;
+        }
+        .glass-panel {
+            background: rgba(20, 20, 20, 0.8);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 16px;
+        }
+        .status-dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            display: inline-block;
+            margin-right: 8px;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="canvas-container">
+        <!-- Drawing Canvas -->
+        <canvas id="drawCanvas"></canvas>
+        <!-- Cursor/UI Feedback Canvas -->
+        <canvas id="uiCanvas"></canvas>
+    </div>
+
+    <video id="video-preview" autoplay playsinline muted></video>
+
+    <!-- Controls UI -->
+    <div class="fixed top-6 left-6 z-20 flex flex-col gap-4">
+        <div class="glass-panel p-6 shadow-2xl w-72">
+            <h1 class="text-xl font-bold mb-4 bg-gradient-to-r from-cyan-400 to-purple-500 bg-clip-text text-transparent">
+                Neon Air Draw
+            </h1>
+            
+            <div class="space-y-4">
+                <div>
+                    <label class="block text-xs uppercase tracking-wider text-gray-400 mb-2">Brush Color</label>
+                    <input type="color" id="colorPicker" value="#00f2ff" class="w-full h-10 bg-transparent cursor-pointer rounded">
+                </div>
+
+                <div>
+                    <label class="block text-xs uppercase tracking-wider text-gray-400 mb-2">Thickness</label>
+                    <input type="range" id="sizeSlider" min="2" max="50" value="8" class="w-full accent-cyan-500">
+                </div>
+
+                <div class="pt-2 border-t border-white/10">
+                    <div id="statusIndicator" class="flex items-center text-sm font-medium">
+                        <span class="status-dot bg-yellow-500"></span> Initializing...
+                    </div>
+                </div>
+
+                <button id="clearBtn" class="w-full py-2 bg-red-500/20 hover:bg-red-500/30 text-red-400 rounded-lg transition-all text-sm font-bold border border-red-500/30">
+                    CLEAR CANVAS
+                </button>
+            </div>
+        </div>
+
+        <!-- Instructions -->
+        <div class="glass-panel p-4 text-xs space-y-2 text-gray-300">
+            <div class="flex items-center gap-2">
+                <span class="p-1 bg-cyan-500/20 text-cyan-400 rounded">☝️</span> 
+                <span>Index Finger: <b>Draw</b></span>
+            </div>
+            <div class="flex items-center gap-2">
+                <span class="p-1 bg-purple-500/20 text-purple-400 rounded">🖐️</span> 
+                <span>Open Palm: <b>Erase Mode</b></span>
+            </div>
+            <div class="flex items-center gap-2">
+                <span class="p-1 bg-orange-500/20 text-orange-400 rounded">✊</span> 
+                <span>Fist: <b>Pause Movement</b></span>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const videoElement = document.getElementById('video-preview');
+        const drawCanvas = document.getElementById('drawCanvas');
+        const uiCanvas = document.getElementById('uiCanvas');
+        const drawCtx = drawCanvas.getContext('2d');
+        const uiCtx = uiCanvas.getContext('2d');
+        
+        const colorPicker = document.getElementById('colorPicker');
+        const sizeSlider = document.getElementById('sizeSlider');
+        const clearBtn = document.getElementById('clearBtn');
+        const statusIndicator = document.getElementById('statusIndicator');
+
+        let isDrawing = false;
+        let isEraser = false;
+        let isPaused = false;
+        let lastX = 0;
+        let lastY = 0;
+
+        function resize() {
+            drawCanvas.width = window.innerWidth;
+            drawCanvas.height = window.innerHeight;
+            uiCanvas.width = window.innerWidth;
+            uiCanvas.height = window.innerHeight;
+            
+            drawCtx.lineJoin = 'round';
+            drawCtx.lineCap = 'round';
+        }
+
+        window.addEventListener('resize', resize);
+        resize();
+
+        function updateStatus(mode) {
+            const dot = statusIndicator.querySelector('.status-dot');
+            const text = statusIndicator.lastChild;
+            
+            dot.className = 'status-dot ';
+            if (mode === 'drawing') {
+                dot.classList.add('bg-green-500');
+                text.textContent = ' Drawing...';
+            } else if (mode === 'erasing') {
+                dot.classList.add('bg-purple-500');
+                text.textContent = ' Erasing Mode';
+            } else if (mode === 'paused') {
+                dot.classList.add('bg-orange-500');
+                text.textContent = ' Paused (Fist)';
+            } else if (mode === 'idle') {
+                dot.classList.add('bg-gray-500');
+                text.textContent = ' Hand not found';
+            }
+        }
+
+        function onResults(results) {
+            uiCtx.clearRect(0, 0, uiCanvas.width, uiCanvas.height);
+            
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0];
+                const indexTip = landmarks[8];
+                const thumbTip = landmarks[4];
+                const middleTip = landmarks[12];
+                const ringTip = landmarks[16];
+                const pinkyTip = landmarks[20];
+
+                const x = (1 - indexTip.x) * drawCanvas.width;
+                const y = indexTip.y * drawCanvas.height;
+
+                const isOpenPalm = (middleTip.y < landmarks[9].y && pinkyTip.y < landmarks[17].y && thumbTip.y < landmarks[2].y);
+                const isFist = (indexTip.y > landmarks[6].y && middleTip.y > landmarks[10].y && ringTip.y > landmarks[14].y);
+
+                if (isFist) {
+                    isPaused = true;
+                    isDrawing = false;
+                    isEraser = false;
+                    updateStatus('paused');
+                } else if (isOpenPalm) {
+                    isEraser = true;
+                    isDrawing = false;
+                    isPaused = false;
+                    updateStatus('erasing');
+                } else {
+                    isDrawing = true;
+                    isEraser = false;
+                    isPaused = false;
+                    updateStatus('drawing');
+                }
+
+                uiCtx.beginPath();
+                uiCtx.arc(x, y, sizeSlider.value / 2 + 5, 0, Math.PI * 2);
+                uiCtx.strokeStyle = isEraser ? '#a855f7' : colorPicker.value;
+                uiCtx.lineWidth = 2;
+                uiCtx.stroke();
+                if (isDrawing && !isPaused) {
+                    uiCtx.fillStyle = colorPicker.value + '44';
+                    uiCtx.fill();
+                }
+
+                if (!isPaused) {
+                    if (lastX !== 0 && lastY !== 0) {
+                        drawCtx.beginPath();
+                        drawCtx.moveTo(lastX, lastY);
+                        drawCtx.lineTo(x, y);
+                        
+                        if (isEraser) {
+                            drawCtx.globalCompositeOperation = 'destination-out';
+                            drawCtx.lineWidth = sizeSlider.value * 2;
+                        } else {
+                            drawCtx.globalCompositeOperation = 'source-over';
+                            drawCtx.strokeStyle = colorPicker.value;
+                            drawCtx.lineWidth = sizeSlider.value;
+                            drawCtx.shadowBlur = 15;
+                            drawCtx.shadowColor = colorPicker.value;
+                        }
+                        
+                        drawCtx.stroke();
+                        drawCtx.shadowBlur = 0;
+                    }
+                }
+
+                lastX = x;
+                lastY = y;
+            } else {
+                updateStatus('idle');
+                lastX = 0;
+                lastY = 0;
+            }
+        }
+
+        async function init() {
+            try {
+                const hands = new Hands({
+                    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+                });
+
+                hands.setOptions({
+                    maxNumHands: 1,
+                    modelComplexity: 1,
+                    minDetectionConfidence: 0.7,
+                    minTrackingConfidence: 0.7
+                });
+
+                hands.onResults(onResults);
+
+                // Wait for Camera to be available in global scope
+                if (typeof Camera === 'undefined') {
+                    console.error("Camera Utils not loaded yet, retrying...");
+                    setTimeout(init, 500);
+                    return;
+                }
+
+                const camera = new Camera(videoElement, {
+                    onFrame: async () => {
+                        await hands.send({image: videoElement});
+                    },
+                    width: 640,
+                    height: 480
+                });
+
+                await camera.start();
+                console.log("Camera started successfully");
+                statusIndicator.innerHTML = '<span class="status-dot bg-green-500"></span> Ready to Draw';
+            } catch (err) {
+                console.error("Initialization failed:", err);
+                statusIndicator.innerHTML = '<span class="status-dot bg-red-500"></span> Camera Error';
+            }
+        }
+
+        window.onload = init;
+
+        clearBtn.onclick = () => {
+            drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+        };
+    </script>
+</body>
+</html>
